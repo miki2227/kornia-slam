@@ -931,6 +931,14 @@ impl SlamSystem {
         KeyframePoses::new(poses, map.world_scale())
     }
 
+    /// Retains keyframe retirement links for smoothed trajectory export.
+    /// Call before processing frames. Storage grows with keyframe removals.
+    pub fn retain_trajectory_anchors(&mut self) {
+        if let Ok(mut map) = self.map.lock() {
+            map.retain_retired_keyframe_links();
+        }
+    }
+
     /// Every keyframe's `T_cw` and the world scale, read under one map lock.
     /// An asynchronous local BA still in flight lands after it. Empty if the
     /// map lock is poisoned.
@@ -943,6 +951,7 @@ impl SlamSystem {
             .iter()
             .map(|kf| (kf.frame.idx, kf.frame.pose_world_to_cam));
         KeyframePoses::new(poses, map.world_scale())
+            .with_retired_links(map.retired_keyframe_links())
     }
 
     /// Returns the number of active (non-culled) map points.

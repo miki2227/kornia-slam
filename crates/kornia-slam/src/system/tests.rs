@@ -12,6 +12,58 @@ use crate::loop_closure::place_recognition::{Vocabulary, VocabularyLoadError};
 use crate::mapping::LocalMappingMode;
 
 #[test]
+fn trajectory_includes_corrections_before_keyframe_retirement() {
+    use crate::mapping::map::{Keyframe, tests::test_frame};
+    use crate::trajectory::KeyframeAnchoredTrajectory;
+
+    let mut system = SlamSystem::build(mono(), mono_rig()).unwrap();
+    assert!(
+        system
+            .map
+            .lock()
+            .unwrap()
+            .retired_keyframe_links()
+            .is_none()
+    );
+    system.retain_trajectory_anchors();
+    let pose = |x| Pose3d::new(Pose3d::IDENTITY.rotation, Vec3F64::new(x, 0.0, 0.0));
+    {
+        let mut map = system.map.lock().unwrap();
+        for (id, x) in [(10, 1.0), (20, 2.0), (30, 3.0)] {
+            let mut frame = test_frame(id, vec![]);
+            frame.pose_world_to_cam = pose(x);
+            map.insert_keyframe(Keyframe::from_frame(frame)).unwrap();
+        }
+    }
+
+    let mut trajectory = KeyframeAnchoredTrajectory::default();
+    let initial = system.keyframe_poses();
+    for (id, x) in [(10, 1.0), (20, 2.5), (30, 3.25)] {
+        trajectory.record(id as i64, &pose(x), Some(id), &initial);
+    }
+    {
+        let mut map = system.map.lock().unwrap();
+        map.set_keyframe_pose_for_test(30, pose(4.0));
+        map.remove_keyframe(30).unwrap();
+        map.set_keyframe_pose_for_test(20, pose(3.0));
+        map.remove_keyframe(20).unwrap();
+        map.set_keyframe_pose_for_test(10, pose(2.0));
+    }
+
+    let (written, unanchored) = trajectory.final_poses(&system.keyframe_poses());
+    assert_eq!(unanchored, 0);
+    let translations: Vec<_> = written.iter().map(|(_, pose)| pose.translation.x).collect();
+    assert_eq!(translations, [2.0, 4.5, 6.25]);
+
+    let mut map = system.map.lock().unwrap();
+    map.clear_active();
+    assert!(
+        map.retired_keyframe_links()
+            .is_some_and(|links| links.is_empty())
+    );
+}
+
+#[test]
 fn formats_compact_imu_init_gate() {
     assert_eq!(
         format_imu_init_gate(12, Some(12), Some(32), 7, 10, 1.05, 1.0),

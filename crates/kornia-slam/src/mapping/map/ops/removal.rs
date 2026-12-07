@@ -12,6 +12,7 @@
 use super::correction::valid_preintegration;
 use crate::features::Descriptor;
 use crate::mapping::map::{ImuFactor, Map};
+use crate::trajectory::ParentLink;
 use kornia_sensors::imu::ImuMeasurement;
 
 /// Largest gap, seconds, between the end of `(p, k)` and the start of
@@ -281,7 +282,23 @@ impl<D: Descriptor> Map<D> {
             self.marginal_prior = None;
         }
         self.keyframe_removals = self.keyframe_removals.wrapping_add(1);
-        self.keyframes.remove(slot);
+        let removed = self.keyframes.remove(slot);
+        if let Some(links) = &mut self.retired_keyframe_links
+            && let Some(parent) = self.keyframes.iter().min_by_key(|kf| {
+                let idx = kf.frame.idx;
+                (idx > keyframe_idx, idx.abs_diff(keyframe_idx))
+            })
+        {
+            links.insert(
+                keyframe_idx,
+                ParentLink::new(
+                    parent.frame.idx,
+                    &parent.frame.pose_world_to_cam,
+                    &removed.frame.pose_world_to_cam,
+                    self.world_scale,
+                ),
+            );
+        }
 
         let mut removal = KeyframeRemoval {
             keyframe_idx,

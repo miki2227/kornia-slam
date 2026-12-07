@@ -22,6 +22,9 @@ impl<D: Descriptor> Map<D> {
     pub fn clear_active(&mut self) {
         self.world_epoch = self.world_epoch.wrapping_add(1);
         self.keyframes.clear();
+        if let Some(links) = &mut self.retired_keyframe_links {
+            links.clear();
+        }
         self.map_points.clear();
         self.imu_factors.clear();
     }

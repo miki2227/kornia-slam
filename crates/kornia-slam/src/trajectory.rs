@@ -11,6 +11,7 @@ use kornia_3d::pose::Pose3d;
 pub struct KeyframePoses {
     poses: HashMap<usize, Pose3d>,
     world_scale: f64,
+    retired_links: HashMap<usize, ParentLink>,
 }
 
 impl KeyframePoses {
@@ -18,7 +19,15 @@ impl KeyframePoses {
         Self {
             poses: poses.into_iter().collect(),
             world_scale,
+            retired_links: HashMap::new(),
         }
+    }
+
+    pub(crate) fn with_retired_links(mut self, links: Option<&HashMap<usize, ParentLink>>) -> Self {
+        if let Some(links) = links {
+            self.retired_links.clone_from(links);
+        }
+        self
     }
 
     /// `T_cw` of keyframe `kf`, if the map held it.
@@ -34,13 +43,9 @@ impl KeyframePoses {
 
 /// Each scored frame stored against its reference keyframe, so its pose can be
 /// re-read from that keyframe's pose at shutdown. A keyframe culled by then
-/// stands in through its parent, the reference keyframe it replaced, as
-/// ORB-SLAM3 walks `GetParent`. Poses are `T_cw` (world to camera).
-///
-/// A parent link is re-read while its keyframe is the reference. ORB-SLAM3
-/// fixes it at cull time instead, so a correction that moves a keyframe and
-/// its parent differently after the keyframe stops being the reference, and
-/// before it is culled, is not in the link here.
+/// stands in through a surviving ancestor with relative poses fixed at
+/// removal, as in ORB-SLAM3's trajectory export. Poses are `T_cw` (world to
+/// camera). Snapshots without removal links use the recorded references.
 #[derive(Debug, Default)]
 pub struct KeyframeAnchoredTrajectory {
     frames: Vec<AnchoredFrame>,
@@ -52,12 +57,27 @@ pub struct KeyframeAnchoredTrajectory {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct ParentLink {
+pub(crate) struct ParentLink {
     parent: usize,
     /// `T_kf_from_parent`, camera frames.
     kf_from_parent: Pose3d,
     /// World scale `kf_from_parent` was measured at.
     world_scale: f64,
+}
+
+impl ParentLink {
+    pub(crate) fn new(
+        parent: usize,
+        parent_pose: &Pose3d,
+        pose: &Pose3d,
+        world_scale: f64,
+    ) -> Self {
+        Self {
+            parent,
+            kf_from_parent: Pose3d::between(parent_pose, pose),
+            world_scale,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -109,11 +129,7 @@ impl KeyframeAnchoredTrajectory {
         {
             self.parents.insert(
                 reference_kf,
-                ParentLink {
-                    parent,
-                    kf_from_parent: Pose3d::between(&parent_pose, &reference_pose),
-                    world_scale,
-                },
+                ParentLink::new(parent, &parent_pose, &reference_pose, world_scale),
             );
         }
         self.last_reference = Some(reference_kf);
@@ -154,9 +170,11 @@ impl KeyframeAnchoredTrajectory {
             .frames
             .iter()
             .map(|frame| {
-                let anchored = frame
-                    .reference_kf
-                    .and_then(|kf| self.walk_parents(kf, final_scale, |kf| poses.get(kf)));
+                let anchored = frame.reference_kf.and_then(|kf| {
+                    self.walk_parents(kf, final_scale, Some(&poses.retired_links), |kf| {
+                        poses.get(kf)
+                    })
+                });
                 let pose = match anchored {
                     Some((kf_pose, kf_from_ancestor)) => {
                         let frame_from_kf =
@@ -184,7 +202,7 @@ impl KeyframeAnchoredTrajectory {
     ) -> impl Iterator<Item = (i64, usize, Pose3d)> + 'a {
         self.frames.iter().filter_map(move |frame| {
             let (kf, kf_from_ancestor) =
-                self.walk_parents(frame.reference_kf?, frame.world_scale, |kf| {
+                self.walk_parents(frame.reference_kf?, frame.world_scale, None, |kf| {
                     kept(kf).then_some(kf)
                 })?;
             Some((
@@ -202,6 +220,7 @@ impl KeyframeAnchoredTrajectory {
         &self,
         kf: usize,
         world_scale: f64,
+        retired: Option<&HashMap<usize, ParentLink>>,
         found: impl Fn(usize) -> Option<T>,
     ) -> Option<(T, Pose3d)> {
         let mut kf_from_ancestor = Pose3d::IDENTITY;
@@ -209,11 +228,14 @@ impl KeyframeAnchoredTrajectory {
         // A return to an older reference keyframe (A, B, A) records A's
         // parent as B after B's as A, so a chain can loop: a walk longer
         // than the parent map has revisited a keyframe.
-        for _ in 0..=self.parents.len() {
+        let link_count = self.parents.len() + retired.map_or(0, HashMap::len);
+        for _ in 0..=link_count {
             if let Some(value) = found(current) {
                 return Some((value, kf_from_ancestor));
             }
-            let link = self.parents.get(&current)?;
+            let link = retired
+                .and_then(|links| links.get(&current))
+                .or_else(|| self.parents.get(&current))?;
             let child_from_parent = rescaled(&link.kf_from_parent, world_scale / link.world_scale);
             kf_from_ancestor = kf_from_ancestor.compose(&child_from_parent);
             current = link.parent;
@@ -362,11 +384,15 @@ mod tests {
         record(&mut trajectory, 2, 1.5, 10);
         assert_eq!(trajectory.parents.get(&20).map(|p| p.parent), Some(10));
         assert_eq!(trajectory.parents.get(&10).map(|p| p.parent), Some(20));
-        assert!(trajectory.walk_parents(10, 1.0, |_| None::<()>).is_none());
+        assert!(
+            trajectory
+                .walk_parents(10, 1.0, None, |_| None::<()>)
+                .is_none()
+        );
         assert_eq!(trajectory.anchored_frames(|_| false).count(), 0);
         assert_eq!(
             trajectory
-                .walk_parents(20, 1.0, |kf| (kf == 10).then_some(kf))
+                .walk_parents(20, 1.0, None, |kf| (kf == 10).then_some(kf))
                 .map(|f| f.0),
             Some(10)
         );

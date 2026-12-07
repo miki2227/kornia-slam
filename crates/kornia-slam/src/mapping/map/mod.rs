@@ -61,6 +61,8 @@ mod ops;
 use crate::features::RBrief;
 use crate::features::ScalePyramid;
 use crate::mapping::ba::marginalization::MarginalPrior;
+use crate::trajectory::ParentLink;
+use std::collections::HashMap;
 
 pub use imu_factor::ImuFactor;
 pub use keyframe::Keyframe;
@@ -94,6 +96,7 @@ pub struct Map<D = RBrief> {
     /// Keyframes removed so far. A merge captured before a removal drops the
     /// prior it carries: it may have been eliminated over the removed keyframe.
     keyframe_removals: u64,
+    retired_keyframe_links: Option<HashMap<usize, ParentLink>>,
     /// Tracking resets and give-up re-seeds so far: local mapping starts the
     /// online calibration of the map that follows one from the factory value.
     resets: u64,
@@ -118,6 +121,7 @@ impl<D> Map<D> {
             scale_pyramid,
             marginal_prior: None,
             keyframe_removals: 0,
+            retired_keyframe_links: None,
             resets: 0,
             world_scale: 1.0,
         }
@@ -200,6 +204,14 @@ impl<D> Map<D> {
     /// longer now.
     pub fn world_scale(&self) -> f64 {
         self.world_scale
+    }
+
+    pub(crate) fn retain_retired_keyframe_links(&mut self) {
+        self.retired_keyframe_links.get_or_insert_with(HashMap::new);
+    }
+
+    pub(crate) fn retired_keyframe_links(&self) -> Option<&HashMap<usize, ParentLink>> {
+        self.retired_keyframe_links.as_ref()
     }
 
     /// Counts a tracking reset or give-up re-seed.

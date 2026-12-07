@@ -216,6 +216,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "viz")]
     let rerun = spawn_rerun(&args, &system)?;
     let scored = scored_outputs(&args, system.rig().camera_to_body())?;
+    if scored.smoothed.is_some() {
+        system.retain_trajectory_anchors();
+    }
     let trace = open_trace(&args, system.rig().camera_to_body(), groups)?;
     let mut outputs = open_outputs(&args, tui_active, n_frames_hint, session_recorder, scored)?;
     outputs.trace = trace;
